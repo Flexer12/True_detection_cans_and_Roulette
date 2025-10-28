@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>TextEditDialog</class>
+ <widget class="QDialog" name="TextEditDialog">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>400</width>
+    <height>300</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>Добавить текст</string>
+  </property>
+  <layout class="QVBoxLayout" name="verticalLayout">
+   <item>
+    <widget class="QLabel" name="titleLabel">
+     <property name="text">
+      <string>Введите текст для добавления в рулетку:</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QTextEdit" name="textEdit">
+     <property name="placeholderText">
+      <string>Введите текст здесь...</string>
+     </property>
+     <property name="styleSheet">
+      <string notr="true">QTextEdit {
+    border: 2px solid #3498db;
+    border-radius: 8px;
+    padding: 10px;
+    font-size: 14px;
+}</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QDialogButtonBox" name="buttonBox">
+     <property name="orientation">
+      <enum>Qt::Orientation::Horizontal</enum>
+     </property>
+     <property name="standardButtons">
+      <set>QDialogButtonBox::StandardButton::Cancel|QDialogButtonBox::StandardButton::Ok</set>
+     </property>
+     <property name="styleSheet">
+      <string notr="true">QDialogButtonBox {
+    margin-top: 10px;
+}
+QPushButton {
+    padding: 8px 16px;
+    border-radius: 5px;
+    font-weight: bold;
+}
+QPushButton[text="OK"] {
+    background-color: #27ae60;
+    color: white;
+}
+QPushButton[text="Cancel"] {
+    background-color: #e74c3c;
+    color: white;
+}</string>
+     </property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>
