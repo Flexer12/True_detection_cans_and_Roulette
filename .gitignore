@@ -1,0 +1,4 @@
+key
+*.pub
+.idea/
+__pycache__/
