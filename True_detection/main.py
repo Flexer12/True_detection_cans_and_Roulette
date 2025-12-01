@@ -4,9 +4,9 @@ import numpy as np
 import serial
 import time
 from PyQt6 import QtCore, QtGui, QtWidgets, uic
-from PyQt6.QtCore import QTimer, pyqtSignal, QThread, Qt
-from PyQt6.QtGui import QImage, QPixmap, QPainter, QPen, QColor
-from PyQt6.QtWidgets import QApplication, QMainWindow
+from PyQt6.QtCore import QTimer, pyqtSignal, QThread, Qt, QSize
+from PyQt6.QtGui import QImage, QPixmap, QPainter, QPen, QColor, QFont
+from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox
 
 
 class CameraThread(QThread):
@@ -16,7 +16,7 @@ class CameraThread(QThread):
     def __init__(self):
         super().__init__()
         self._run_flag = True
-        self.camera_index = 0  # Используем камеру по умолчанию
+        self.camera_index = 0
 
     def run(self):
         # Пробуем разные индексы камер
@@ -46,8 +46,8 @@ class CameraThread(QThread):
                 test_frame = self.generate_test_image()
                 self.change_pixmap_signal.emit(test_frame)
 
-            # Небольшая задержка для стабильности
-            self.msleep(30)
+            # Небольшая задержка для стабильности (30 FPS)
+            self.msleep(33)
 
         if cap:
             cap.release()
@@ -55,10 +55,22 @@ class CameraThread(QThread):
     def generate_test_image(self):
         """Генерирует тестовое изображение если камера не найдена"""
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
-        cv2.putText(frame, "CAMERA NOT FOUND", (150, 240),
-                    cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
-        cv2.putText(frame, "Using test image", (180, 280),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (200, 200, 200), 1)
+        # Градиентный фон
+        for i in range(480):
+            color = int(50 + (i / 480) * 50)
+            frame[i, :, :] = [color, color, color]
+
+        cv2.putText(frame, "CAMERA SIMULATION", (100, 200),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 3)
+        cv2.putText(frame, "Press START to begin", (150, 280),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1, (200, 200, 255), 2)
+
+        # Добавляем симуляцию движения
+        current_time = time.time()
+        center_x = 320 + int(100 * np.sin(current_time))
+        center_y = 240 + int(50 * np.cos(current_time * 0.7))
+        cv2.circle(frame, (center_x, center_y), 30, (0, 200, 255), -1)
+
         return frame
 
     def stop(self):
@@ -73,59 +85,100 @@ class MainWindow(QMainWindow):
         # Загружаем интерфейс из .ui файла
         uic.loadUi('main_window.ui', self)
 
+        # Устанавливаем начальные размеры для адаптивности
+        self.setMinimumSize(800, 600)
+
+        # Центрируем окно на экране
+        self.center_on_screen()
+
         # Инициализация переменных
         self.camera_thread = None
         self.arduino = None
         self.is_monitoring = False
         self.start_time = None
-
-        # Таймеры для управления событиями
-        self.timer = QTimer()
-        self.timer.timeout.connect(self.update_timer)
-
-        # Таймер для мигания прямоугольника
-        self.rectangle_timer = QTimer()
-        self.rectangle_timer.timeout.connect(self.reset_rectangle_color)
+        self.is_fullscreen = False
 
         # Настройка времени (в секундах)
         self.first_alert_time = 10  # Первое сообщение через 10 секунд
         self.second_alert_time = 25  # Второе сообщение через 25 секунд (10 + 15)
+        self.total_monitoring_time = 40  # Общее время мониторинга
 
         # Цвета
-        self.standard_color = QColor(0, 255, 0, 200)  # Зеленый (стандартный)
-        self.alert_color_1 = QColor(255, 0, 0, 200)  # Красный (damaged)
-        self.alert_color_2 = QColor(255, 165, 0, 200)  # Оранжевый (normal)
+        self.standard_color = QColor(0, 255, 0, 180)  # Зеленый (стандартный)
+        self.alert_color_1 = QColor(255, 0, 0, 180)  # Красный (damaged)
+        self.alert_color_2 = QColor(255, 165, 0, 180)  # Оранжевый (normal)
         self.current_rectangle_color = self.standard_color
 
-        # Текущий кадр с камеры
-        self.current_frame = None
+        # Подключение сигналов
+        self.setup_connections()
 
-        # Настройка отображения времени
-        self.label_first_time.setText(str(self.first_alert_time))
-        self.label_second_time.setText(str(self.second_alert_time))
+        # Инициализация состояния
+        self.initialize_state()
 
-        # Подключение кнопок
+        # Подключение к Arduino
+        self.connect_to_arduino()
+
+        # Настройка прогресс-бара
+        self.progressBar_time.setMaximum(self.total_monitoring_time)
+
+        # Таймер для адаптивного изменения размера
+        self.resize_timer = QTimer()
+        self.resize_timer.setSingleShot(True)
+        self.resize_timer.timeout.connect(self.update_camera_display)
+
+    def center_on_screen(self):
+        """Центрирует окно на экране"""
+        screen = QDesktopWidget().screenGeometry()
+        size = self.geometry()
+        self.move((screen.width() - size.width()) // 2,
+                  (screen.height() - size.height()) // 2)
+
+    def setup_connections(self):
+        """Настройка соединений сигналов и слотов"""
+        # Кнопки
         self.btn_start.clicked.connect(self.start_monitoring)
         self.btn_stop.clicked.connect(self.stop_monitoring)
 
-        # Для хранения состояния
+        # Меню
+        self.actionExit.triggered.connect(self.close)
+        self.actionFullscreen.triggered.connect(self.toggle_fullscreen)
+        self.actionAbout.triggered.connect(self.show_about)
+
+        # Таймеры
+        self.timer = QTimer()
+        self.timer.timeout.connect(self.update_timer)
+
+        self.rectangle_timer = QTimer()
+        self.rectangle_timer.timeout.connect(self.reset_rectangle_color)
+
+        # Панель инструментов
+        self.actionStart.triggered.connect(self.start_monitoring)
+        self.actionStop.triggered.connect(self.stop_monitoring)
+
+    def initialize_state(self):
+        """Инициализация состояния приложения"""
         self.first_alert_triggered = False
         self.second_alert_triggered = False
         self.arduino_sent_0 = False
         self.arduino_sent_1 = False
 
-        # Устанавливаем соединение с Arduino
-        self.connect_to_arduino()
+        # Начальное отображение
+        self.update_status_display("Stopped", "#dc3545")
+        self.label_message.setText("Ready to start monitoring")
+        self.label_message.setStyleSheet("color: #6c757d;")
+        self.label_time_elapsed.setText("Elapsed time: 0s")
+        self.progressBar_time.setValue(0)
 
-        # Устанавливаем начальное изображение
-        self.setup_initial_display()
+    def resizeEvent(self, event):
+        """Обработчик изменения размера окна"""
+        super().resizeEvent(event)
+        # Запускаем таймер для обновления отображения камеры
+        self.resize_timer.start(100)
 
-    def setup_initial_display(self):
-        """Настройка начального отображения камеры"""
-        initial_image = np.zeros((480, 640, 3), dtype=np.uint8)
-        cv2.putText(initial_image, "Press START to begin", (180, 240),
-                    cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
-        self.display_image(initial_image)
+    def update_camera_display(self):
+        """Обновление отображения камеры при изменении размера"""
+        if hasattr(self, 'current_frame') and self.current_frame is not None:
+            self.display_image(self.current_frame)
 
     def connect_to_arduino(self):
         """Подключение к Arduino"""
@@ -134,15 +187,15 @@ class MainWindow(QMainWindow):
             baud_rate = int(self.lineEdit_baud.text())
             self.arduino = serial.Serial(port, baud_rate, timeout=1)
             time.sleep(2)  # Даем время на инициализацию
+
+            self.label_arduino_status.setText(f"Arduino: Connected to {port} @ {baud_rate} baud")
+            self.label_arduino_status.setStyleSheet("background-color: #d4edda; color: #155724;")
             print(f"Connected to Arduino on {port}")
-            self.lineEdit_port.setStyleSheet("background-color: #d4edda;")
-            self.lineEdit_baud.setStyleSheet("background-color: #d4edda;")
         except Exception as e:
             print(f"Failed to connect to Arduino: {e}")
-            print("Application will run without Arduino connection")
             self.arduino = None
-            self.lineEdit_port.setStyleSheet("background-color: #f8d7da;")
-            self.lineEdit_baud.setStyleSheet("background-color: #f8d7da;")
+            self.label_arduino_status.setText("Arduino: Not connected - check port/baud")
+            self.label_arduino_status.setStyleSheet("background-color: #f8d7da; color: #721c24;")
 
     def send_to_arduino(self, message):
         """Отправка сообщения на Arduino"""
@@ -158,6 +211,18 @@ class MainWindow(QMainWindow):
             print("Arduino not connected")
             return False
 
+    def update_status_display(self, status, color):
+        """Обновление отображения статуса"""
+        icons = {
+            "Stopped": "⏹",
+            "Monitoring": "▶",
+            "Alert": "⚠",
+            "Completed": "✓"
+        }
+        icon = icons.get(status, "⏹")
+        self.label_status.setText(f"Status: {icon} {status}")
+        self.label_status.setStyleSheet(f"background-color: {color}; color: white; padding: 5px; border-radius: 3px;")
+
     def start_monitoring(self):
         """Запуск мониторинга"""
         if self.is_monitoring:
@@ -168,14 +233,17 @@ class MainWindow(QMainWindow):
         self.start_time = time.time()
 
         # Сброс флагов
-        self.first_alert_triggered = False
-        self.second_alert_triggered = False
-        self.arduino_sent_0 = False
-        self.arduino_sent_1 = False
+        self.initialize_state()
 
-        # Обновление сообщения
+        # Обновление UI
+        self.update_status_display("Monitoring", "#28a745")
         self.label_message.setText("Monitoring started...")
-        self.label_message.setStyleSheet("color: green; font-weight: bold;")
+        self.label_message.setStyleSheet("color: #155724; background-color: #d4edda;")
+
+        self.btn_start.setEnabled(False)
+        self.btn_stop.setEnabled(True)
+        self.actionStart.setEnabled(False)
+        self.actionStop.setEnabled(True)
 
         # Запуск камеры
         self.camera_thread = CameraThread()
@@ -184,12 +252,6 @@ class MainWindow(QMainWindow):
 
         # Запуск таймера
         self.timer.start(100)  # Обновление каждые 100 мс
-
-        # Обновление UI
-        self.btn_start.setEnabled(False)
-        self.btn_stop.setEnabled(True)
-        self.label_status.setText("Status: Monitoring")
-        self.label_status.setStyleSheet("color: green; font-weight: bold;")
 
     def stop_monitoring(self):
         """Остановка мониторинга"""
@@ -212,15 +274,27 @@ class MainWindow(QMainWindow):
         self.current_rectangle_color = self.standard_color
 
         # Обновление UI
+        self.update_status_display("Stopped", "#dc3545")
+        self.label_message.setText("Monitoring stopped")
+        self.label_message.setStyleSheet("color: #721c24; background-color: #f8d7da;")
+
         self.btn_start.setEnabled(True)
         self.btn_stop.setEnabled(False)
-        self.label_status.setText("Status: Stopped")
-        self.label_status.setStyleSheet("color: red;")
-        self.label_message.setText("No messages")
-        self.label_message.setStyleSheet("")
+        self.actionStart.setEnabled(True)
+        self.actionStop.setEnabled(False)
 
-        # Очистка изображения
-        self.setup_initial_display()
+        # Создаем тестовое изображение для отображения
+        test_frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        for i in range(480):
+            color = int(30 + (i / 480) * 30)
+            test_frame[i, :, :] = [color, color, color]
+
+        cv2.putText(test_frame, "MONITORING STOPPED", (120, 200),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.2, (255, 255, 255), 2)
+        cv2.putText(test_frame, "Press START to begin", (180, 280),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 255), 2)
+
+        self.display_image(test_frame)
 
     def update_timer(self):
         """Обновление таймера и проверка событий"""
@@ -229,13 +303,25 @@ class MainWindow(QMainWindow):
 
         elapsed_time = time.time() - self.start_time
 
-        # Обновляем отображение времени
-        self.label_first_time.setText(f"{self.first_alert_time - int(elapsed_time)}s"
-                                      if elapsed_time < self.first_alert_time
-                                      else "0s")
-        self.label_second_time.setText(f"{self.second_alert_time - int(elapsed_time)}s"
-                                       if elapsed_time < self.second_alert_time
-                                       else "0s")
+        # Обновляем прогресс-бар и время
+        progress_value = min(int(elapsed_time), self.total_monitoring_time)
+        self.progressBar_time.setValue(progress_value)
+        self.label_time_elapsed.setText(f"Elapsed time: {int(elapsed_time)}s")
+
+        # Обновляем отображение времени до событий
+        if elapsed_time < self.first_alert_time:
+            time_left = self.first_alert_time - int(elapsed_time)
+            self.label_first_time.setText(f"{time_left}s")
+            self.label_first_time.setStyleSheet("font-weight: bold; font-size: 14px; color: #007bff;")
+        else:
+            self.label_first_time.setText("0s")
+
+        if elapsed_time < self.second_alert_time:
+            time_left = self.second_alert_time - int(elapsed_time)
+            self.label_second_time.setText(f"{time_left}s")
+            self.label_second_time.setStyleSheet("font-weight: bold; font-size: 14px; color: #007bff;")
+        else:
+            self.label_second_time.setText("0s")
 
         # Проверка первого события
         if not self.first_alert_triggered and elapsed_time >= self.first_alert_time:
@@ -252,7 +338,7 @@ class MainWindow(QMainWindow):
             print("Sending '0' to Arduino")
             if self.send_to_arduino("0"):
                 self.label_message.setText("NORMAL CAN - Sent '0' to Arduino")
-                self.label_message.setStyleSheet("color: orange; font-weight: bold;")
+                self.label_message.setStyleSheet("color: #856404; background-color: #fff3cd;")
             self.arduino_sent_0 = True
 
         # Вторая отправка на Arduino
@@ -261,16 +347,21 @@ class MainWindow(QMainWindow):
             print("Sending '1' to Arduino")
             if self.send_to_arduino("1"):
                 self.label_message.setText("NORMAL CAN - Sent '1' to Arduino")
-                self.label_message.setStyleSheet("color: blue; font-weight: bold;")
+                self.label_message.setStyleSheet("color: #004085; background-color: #cce5ff;")
             self.arduino_sent_1 = True
+
+        # Автоматическая остановка после завершения
+        if elapsed_time >= self.total_monitoring_time:
+            self.stop_monitoring()
 
     def trigger_first_alert(self):
         """Первое событие - красный прямоугольник"""
         print("First alert triggered - DAMAGED CAN")
         self.first_alert_triggered = True
         self.current_rectangle_color = self.alert_color_1
-        self.label_message.setText("DAMAGED CAN")
-        self.label_message.setStyleSheet("color: red; font-weight: bold;")
+        self.label_message.setText("⚠ DAMAGED CAN DETECTED")
+        self.label_message.setStyleSheet("color: #721c24; background-color: #f8d7da; font-weight: bold;")
+        self.update_status_display("Alert", "#dc3545")
 
         # Запускаем таймер для возврата цвета
         self.rectangle_timer.start(1500)  # 1.5 секунды
@@ -280,8 +371,9 @@ class MainWindow(QMainWindow):
         print("Second alert triggered - NORMAL CAN")
         self.second_alert_triggered = True
         self.current_rectangle_color = self.alert_color_2
-        self.label_message.setText("NORMAL CAN")
-        self.label_message.setStyleSheet("color: orange; font-weight: bold;")
+        self.label_message.setText("✓ NORMAL CAN DETECTED")
+        self.label_message.setStyleSheet("color: #856404; background-color: #fff3cd; font-weight: bold;")
+        self.update_status_display("Normal", "#ffc107")
 
         # Запускаем таймер для возврата цвета
         self.rectangle_timer.start(1500)  # 1.5 секунды
@@ -294,86 +386,3 @@ class MainWindow(QMainWindow):
     def update_camera_feed(self, frame):
         """Обновление изображения с камеры"""
         self.current_frame = frame
-        self.display_image(frame)
-
-    def display_image(self, frame):
-        """Отображение изображения с прямоугольником"""
-        if frame is None:
-            return
-
-        height, width, channel = frame.shape
-        bytes_per_line = 3 * width
-
-        # Создаем QImage из кадра
-        q_img = QImage(frame.data, width, height, bytes_per_line, QImage.Format_RGB888)
-
-        # Создаем QPixmap для рисования
-        pixmap = QPixmap.fromImage(q_img)
-
-        # Рисуем прямоугольник
-        painter = QPainter(pixmap)
-        pen = QPen(self.current_rectangle_color)
-        pen.setWidth(3)
-        painter.setPen(pen)
-
-        # Прямоугольник по центру (20% от размера изображения)
-        rect_width = width // 5
-        rect_height = height // 5
-        rect_x = (width - rect_width) // 2
-        rect_y = (height - rect_height) // 2
-
-        # Рисуем прямоугольник
-        painter.drawRect(rect_x, rect_y, rect_width, rect_height)
-
-        # Добавляем текст в центр прямоугольника
-        painter.setPen(QPen(Qt.white))
-        painter.setFont(QtGui.QFont("Arial", 12, QtGui.QFont.Bold))
-
-        # Определяем какой текст отображать
-        if self.current_rectangle_color == self.alert_color_1:
-            text = "DAMAGED"
-            painter.setPen(QPen(Qt.red))
-        elif self.current_rectangle_color == self.alert_color_2:
-            text = "NORMAL"
-            painter.setPen(QPen(Qt.yellow))
-        else:
-            text = "OK"
-            painter.setPen(QPen(Qt.green))
-
-        painter.drawText(rect_x + rect_width // 4, rect_y + rect_height // 2, text)
-        painter.end()
-
-        # Отображаем изображение
-        scaled_pixmap = pixmap.scaled(
-            self.label_camera.size(),
-            Qt.KeepAspectRatio,
-            Qt.SmoothTransformation
-        )
-        self.label_camera.setPixmap(scaled_pixmap)
-
-    def closeEvent(self, event):
-        """Обработка закрытия окна"""
-        self.stop_monitoring()
-
-        # Закрытие соединения с Arduino
-        if self.arduino and self.arduino.is_open:
-            self.arduino.close()
-            print("Arduino connection closed")
-
-        event.accept()
-
-
-def main():
-    app = QApplication(sys.argv)
-
-    # Устанавливаем стиль приложения
-    app.setStyle('Fusion')
-
-    window = MainWindow()
-    window.show()
-
-    sys.exit(app.exec_())
-
-
-if __name__ == "__main__":
-    main()
